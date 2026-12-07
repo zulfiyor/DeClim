@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use DeClim, please cite it as below."
+title: "DeClim: Detrend Advisor + RingClim - goal-based detrending and climate-growth analysis for dendroclimatology"
+type: software
+authors:
+  - family-names: "Bakhtiyorov"
+    given-names: "Zulfiyor"
+    email: "zb308@cam.ac.uk"
+    affiliation: "University of Cambridge; Xinjiang Institute of Ecology and Geography, CAS; Khujand Scientific Centre, NAS Tajikistan"
+repository-code: "https://github.com/zulfiyor/DeClim"
+doi: "10.5281/zenodo.24923183"
+license: MIT
+keywords:
+  - dendrochronology
+  - dendroclimatology
+  - tree rings
+  - detrending
+  - climate-growth relationships
+  - dplR

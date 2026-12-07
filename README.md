@@ -1,5 +1,7 @@
 # DeClim — Detrend Advisor + RingClim
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24923183.svg)](https://doi.org/10.5281/zenodo.24923183)
+
 **DeClim** is a pair of linked desktop programs for dendroclimatology, from raw ring widths to the climate response:
 
 - **Detrend Advisor** standardises tree-ring measurements (RWL): it computes many detrending methods at once with R/dplR, scores them against the goal of the study and exports the chronologies with a report. ITRDB chronologies can be searched and imported directly.
@@ -33,17 +35,30 @@ The guides are included in every release and in the `docs` folder of the package
 
 ## Main features
 - Many detrending methods side by side (negative exponential, splines, age-dependent spline, RCS, Friedman, Hugershoff, AR models …) with automatic scoring and peak diagnostics; STD, RES and ARS chronologies.
+- Custom detrending methods without code: splines, signal-free splines and running means of any period, ranked together with the presets.
 - Direct ITRDB search by map, area or free text (e.g. "Juniper Turkey").
 - Online climate data for chronology locations: CRU TS, TerraClimate, CHELSA, CHIRPS, GPCC, SPEI/SPI, scPDSI, Berkeley Earth, GHCN-Daily stations, ERA5 / ERA5-Land and GloFAS (with your own free Copernicus key) and more; batch download for the whole area.
-- Correlations with all monthly or daily windows of the previous and current year, multi-year periods, ranked tables, heatmaps and reports.
-- Spatial (field) correlation maps like the KNMI Climate Explorer, with the site marked.
-- Moving (running) correlations with stability statistics and a test of change.
+- Correlations with all monthly or daily windows of the previous and current year, multi-year periods, ranked tables, heatmaps and reports; parallel and incremental analysis, filters of the results without re-running, automatic session recovery.
+- Spatial (field) correlation maps like the KNMI Climate Explorer, with the site marked, and screening of all variables and windows for the region (effective sample size, shuffle test).
+- Moving (running) correlations with stability statistics and a test of change, and screening of all seasons for the most stable signals.
+
+## Running from source
+The complete Python source code is in this repository (`ringclim.py`, `detrend_advisor4.py`, `dendro_modules/`).
+1. Python 3.10 or newer: `pip install -r requirements.txt`
+2. Detrend Advisor also needs **R** (≥ 4.1) with the package **dplR**: `install.packages("dplR")` in R.
+3. Start `python ringclim.py` or `python detrend_advisor4.py`.
+
+The same code builds the packages on the Releases page (`build.bat` on Windows, `build.sh` on macOS).
 
 ## Contact and feedback
 Suggestions, comments and problem reports: **Updates → Contact the developer…** in the programs, e-mail **zb308@cam.ac.uk**, or [GitHub issues](https://github.com/zulfiyor/DeClim/issues).
 
 ## Citation
-Bakhtiyorov, Z. DeClim: Detrend Advisor and RingClim for dendroclimatology (manuscript under review). Please cite this repository until the paper is published.
+If you use DeClim, please cite the software archive on Zenodo (all versions):
+
+Bakhtiyorov, Z. DeClim: Detrend Advisor + RingClim — goal-based detrending and climate–growth analysis for dendroclimatology. Zenodo. https://doi.org/10.5281/zenodo.24923183
+
+The DOI above always resolves to the newest version; each release has its own version DOI on Zenodo. The article describing DeClim is under review; the citation will be added here when it is published. See also [CITATION.cff](CITATION.cff).
 
 ## License
 MIT License — see [LICENSE](LICENSE). Developed by Dr. Zulfiyor Bakhtiyorov (University of Cambridge; Xinjiang Institute of Ecology and Geography, CAS; Khujand Scientific Centre, NAS Tajikistan).

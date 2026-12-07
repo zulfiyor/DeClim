@@ -1,0 +1,12 @@
+.venv*/
+build/
+dist/
+release/
+__pycache__/
+*.pyc
+*.spec
+*.log
+*.bak*
+*.patch
+.DS_Store
+._*
