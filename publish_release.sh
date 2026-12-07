@@ -133,7 +133,7 @@ case "$MODE" in
   archive)
     # extra release with the current source code, for Zenodo only (not "Latest": the updater ignores it)
     push_sources
-    ATAG="${TAG}-source"
+    ATAG="${ARCHIVE_TAG:-${TAG}-source}"
     if gh release view "$ATAG" --repo "$REPO" >/dev/null 2>&1; then
       echo "Release $ATAG already exists."
     else
