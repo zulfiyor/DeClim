@@ -1157,6 +1157,32 @@ rwl <- fill_internal_na_as_zero(rwl)
       rwl[rwl == 0] <- 0.001
     }
 
+    powt_compat <- function(rwl, method="universal", rescale=FALSE, return.power=FALSE) {
+      # dplR >= 1.8.0: powt(rwl, method, rescale, return.power).
+      # Older dplR: powt(rwl, rescale) only, which is the Cook & Peters (1997) method.
+      fml <- names(formals(dplR::powt))
+      if ("method" %in% fml) {
+        return(dplR::powt(rwl, method=method, rescale=rescale, return.power=return.power))
+      }
+      if (method != "cook") {
+        stop(paste0(
+          "POWT method '", method, "' needs dplR 1.8.0 or newer, but dplR ",
+          as.character(packageVersion("dplR")), " is installed. ",
+          "Update it in R with: install.packages(\"dplR\") ",
+          "or choose the POWT method 'cook'."
+        ), call.=FALSE)
+      }
+      message("Old dplR ", as.character(packageVersion("dplR")),
+              ": powt() without 'method'; using its built-in Cook & Peters method.")
+      out <- dplR::powt(rwl, rescale=rescale)
+      if (isTRUE(return.power)) {
+        pw <- rep(NA_real_, ncol(rwl))
+        names(pw) <- colnames(rwl)
+        return(list(rwl=out, power=pw))
+      }
+      out
+    }
+
     # Optional dplR power transformation before detrending.
     if (powt_enabled) {
       message(
@@ -1168,7 +1194,7 @@ rwl <- fill_internal_na_as_zero(rwl)
         )
       )
       rwl <- as.data.frame(
-        powt(
+        powt_compat(
           rwl,
           method=powt_method,
           rescale=powt_rescale,
@@ -2578,7 +2604,33 @@ _POWT_DPLR_R = textwrap.dedent(r"""
     }
     rwl <- as.data.frame(df)
 
-    res <- powt(
+    powt_compat <- function(rwl, method="universal", rescale=FALSE, return.power=FALSE) {
+      # dplR >= 1.8.0: powt(rwl, method, rescale, return.power).
+      # Older dplR: powt(rwl, rescale) only, which is the Cook & Peters (1997) method.
+      fml <- names(formals(dplR::powt))
+      if ("method" %in% fml) {
+        return(dplR::powt(rwl, method=method, rescale=rescale, return.power=return.power))
+      }
+      if (method != "cook") {
+        stop(paste0(
+          "POWT method '", method, "' needs dplR 1.8.0 or newer, but dplR ",
+          as.character(packageVersion("dplR")), " is installed. ",
+          "Update it in R with: install.packages(\"dplR\") ",
+          "or choose the POWT method 'cook'."
+        ), call.=FALSE)
+      }
+      message("Old dplR ", as.character(packageVersion("dplR")),
+              ": powt() without 'method'; using its built-in Cook & Peters method.")
+      out <- dplR::powt(rwl, rescale=rescale)
+      if (isTRUE(return.power)) {
+        pw <- rep(NA_real_, ncol(rwl))
+        names(pw) <- colnames(rwl)
+        return(list(rwl=out, power=pw))
+      }
+      out
+    }
+
+    res <- powt_compat(
       rwl,
       method=powt_method,
       rescale=rescale,

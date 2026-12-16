@@ -3,6 +3,11 @@
 The version is set in `VERSION.txt`; the build number is added by the build scripts.
 Write the changes of the next version under its own heading before building a release.
 
+## 2.1.4
+- Detrend Advisor: POWT works with older dplR versions (before 1.8.0), whose powt() has no 'method' argument.
+  The 'cook' method then uses the old powt(); 'universal' stops with a clear message to update dplR
+  (install.packages("dplR")) instead of the R error "unused arguments (method = ..., return.power = TRUE)".
+
 ## 2.1.3
 - Detrend Advisor: the markdown report has a new "Scoring rule" section with the score formula, the filter
   cut-offs, the weights in use, a note when no climate series is given (the climate term is then zero), and a
