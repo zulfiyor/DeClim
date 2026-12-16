@@ -319,8 +319,9 @@ def window_heatmap(ax, grid: np.ndarray, lengths: Sequence[int], start_labels: S
         insig = np.where(np.isfinite(g) & (np.abs(g) < crit), 1.0, np.nan)
         ax.imshow(insig, cmap=LinearSegmentedColormap.from_list("veil", ["white", "white"]), alpha=0.55,
                   aspect="auto", origin="lower", interpolation="nearest", vmin=0, vmax=1)
-    ax.set_yticks(range(len(lengths)))
-    ax.set_yticklabels([str(v) for v in lengths], fontsize=7)
+    ystep = 1 if len(lengths) <= 12 else 2  # every second length when there are many rows
+    ax.set_yticks(range(0, len(lengths), ystep))
+    ax.set_yticklabels([str(lengths[i]) for i in range(0, len(lengths), ystep)], fontsize=7)
     step = 1 if len(start_labels) <= 14 else 2
     ax.set_xticks(range(0, len(start_labels), step))
     ax.set_xticklabels([start_labels[i] for i in range(0, len(start_labels), step)], rotation=90, fontsize=7)
@@ -334,7 +335,7 @@ def window_heatmap(ax, grid: np.ndarray, lengths: Sequence[int], start_labels: S
                 markeredgewidth=0.8, linestyle="none")
     ax.set_xlabel("First month of the window (p = previous year)")
     ax.set_ylabel("Window length (months)")
-    sig_txt = f"; pale = not significant (|r| < {crit:.2f}, n = {n})" if np.isfinite(crit) else ""
+    sig_txt = f"\npale = not significant (|r| < {crit:.2f}, n = {n})" if np.isfinite(crit) else ""
     ax.set_title((title or "Correlation of climate windows") + sig_txt, fontsize=9)
     for side in ax.spines.values():
         side.set_visible(False)

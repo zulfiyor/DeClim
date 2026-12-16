@@ -117,6 +117,7 @@ from PySide6.QtGui import QGuiApplication, QFontMetrics
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
 from PySide6.QtWidgets import QSplitter
+from PySide6.QtWidgets import QInputDialog
 from PySide6.QtWidgets import QProgressDialog
 from matplotlib.figure import Figure
 import matplotlib.pyplot as plt
@@ -1602,6 +1603,8 @@ CLIMATE_PARAM_ALIAS_RULES: List[Tuple[str, List[str]]] = [
         [
             "tasmin", "tmin", "tmn", "tnn", "tn", "mintemp", "min temp", "temperature 2 m min",
             "minimum temperature", "air temperature minimum", "daily minimum temperature",
+            "t min", "temp min", "min temperature", "temperatura minimalna", "temp minimalna",
+            "минимальная температура", "температура минимальная",
         ],
     ),
     (
@@ -1609,6 +1612,8 @@ CLIMATE_PARAM_ALIAS_RULES: List[Tuple[str, List[str]]] = [
         [
             "tasmax", "tmax", "tmx", "txx", "tx", "maxtemp", "max temp", "temperature 2 m max",
             "maximum temperature", "air temperature maximum", "daily maximum temperature",
+            "t max", "temp max", "max temperature", "temperatura maksymalna", "temp maksymalna",
+            "максимальная температура", "температура максимальная",
         ],
     ),
     (
@@ -1616,6 +1621,7 @@ CLIMATE_PARAM_ALIAS_RULES: List[Tuple[str, List[str]]] = [
         [
             "tas", "tmp", "temp", "temperature", "air temperature", "mean temperature",
             "average temperature", "avg temperature", "tmean", "tavg", "t2m", "2m temperature",
+            "t mean", "t avg", "temperatura", "temperatura srednia", "średnia temperatura", "температура",
         ],
     ),
     (
@@ -1623,6 +1629,7 @@ CLIMATE_PARAM_ALIAS_RULES: List[Tuple[str, List[str]]] = [
         [
             "precipitation", "precip", "pre", "prcp", "prc", "tp", "rain", "rainfall",
             "rr", "pcp", "ppt", "pr", "precipitation sum", "total precipitation",
+            "opad", "opady", "suma opadów", "suma opadow", "осадки",
         ],
     ),
     (
@@ -1813,11 +1820,46 @@ def _guess_climate_param_from_text(*parts: Any) -> Optional[str]:
     return None
 
 
-def guess_climate_param_from_metadata(file_path: Optional[str]) -> Optional[str]:
-    """Try to guess climate parameter type from comment/header lines at top of a text file."""
+_EXCEL_EXTS = (".xls", ".xlsx", ".xlsm")
+_BINARY_EXTS = (".gz", ".zip", ".nc", ".nc4", ".grib", ".grb", ".grb2", ".h5", ".hdf", ".tif", ".tiff",
+                ".pkl", ".npy", ".npz", ".parquet", ".7z", ".rar", ".bz2", ".xz")
+
+
+def _climate_guess_text_from_file(file_path: Optional[str], sheet_name: Any = None) -> str:
+    """Readable text of a data file for type guessing: comment/header lines of a text file, or the sheet
+    names, column headers and text cells of an Excel workbook. Binary files give no text."""
     if not file_path or not os.path.isfile(file_path):
-        return None
+        return ""
+    low = file_path.lower()
     try:
+        if low.endswith(_EXCEL_EXTS):
+            parts: List[str] = []
+            try:
+                names = _get_excel_sheet_names(file_path)
+            except Exception:
+                names = []
+            if sheet_name not in (None, "") and str(sheet_name) in names:
+                parts.append(str(sheet_name))
+                sheets = [sheet_name]
+            else:
+                parts.extend(str(n) for n in names[:3])
+                sheets = names[:1] or [0]
+            for sh in sheets:
+                try:
+                    head = _read_excel_robust(file_path, sheet_name=sh, header=None)
+                except Exception:
+                    continue
+                head = head.iloc[:15, :40]
+                for v in head.to_numpy().ravel():
+                    if isinstance(v, str) and v.strip() and not _is_month_like_text(v):
+                        parts.append(v.strip())
+            return " ".join(parts)
+        if low.endswith(_BINARY_EXTS):
+            return ""
+        with open(file_path, "rb") as fb:
+            chunk = fb.read(4096)
+        if b"\x00" in chunk:  # binary file read as text gives random letters (e.g. "q" -> Runoff)
+            return ""
         lines: List[str] = []
         with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
             for _ in range(120):
@@ -1830,16 +1872,162 @@ def guess_climate_param_from_metadata(file_path: Optional[str]) -> Optional[str]
                 lines.append(stripped)
                 if not stripped.startswith("#") and len(lines) > 20:
                     break
+        return " ".join(lines)
+    except Exception:
+        return ""
+
+
+def _is_month_like_text(v: str) -> bool:
+    t = str(v).strip().lower()[:3]
+    return t in {"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+                 "yea", "dat"}
+
+
+# ---- learned climate types: every type the user confirms in the import dialog is remembered ----
+_CLIMATE_LEARN_STOP = {
+    "csv", "txt", "xlsx", "xls", "xlsm", "dat", "data", "monthly", "month", "daily", "annual", "year",
+    "years", "series", "station", "site", "grid", "nn", "north", "south", "east", "west", "new", "copy",
+    "final", "sheet", "sheet1", "the", "and", "for", "from", "with", "of", "in", "cru", "era", "era5",
+    "land", "mean", "sum", "value", "values", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug",
+    "sep", "oct", "nov", "dec", "n", "e", "s", "w", "v",
+}
+
+
+def _climate_learn_path() -> str:
+    d = os.path.join(os.path.expanduser("~"), ".ringclim")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return os.path.join(d, "climate_types_learned.json")
+
+
+def _climate_learn_load() -> Dict[str, Any]:
+    try:
+        with open(_climate_learn_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            data.setdefault("files", {})
+            data.setdefault("tokens", {})
+            return data
+    except Exception:
+        pass
+    return {"files": {}, "tokens": {}}
+
+
+def _climate_learn_tokens(*parts: Any) -> List[str]:
+    toks = []
+    for t in _normalize_climate_guess_text(*parts).split():
+        if len(t) < 3 or t in _CLIMATE_LEARN_STOP or re.fullmatch(r"[\d.]+[a-z]?", t):
+            continue
+        if t not in toks:
+            toks.append(t)
+    return toks[:40]
+
+
+def _climate_file_key(file_path: Optional[str], sheet_name: Any = None) -> str:
+    stem = _climate_guess_stem_from_path(file_path or "").lower()
+    return f"{stem}|{sheet_name}" if sheet_name not in (None, "", 0) else stem
+
+
+def learn_climate_param(file_path: Optional[str], param: str, sheet_name: Any = None, extra_text: str = "") -> None:
+    """Remember a climate type the user chose: for this file and for the words it contains."""
+    if not param or param == "Other":
+        return
+    data = _climate_learn_load()
+    key = _climate_file_key(file_path, sheet_name)
+    if key:
+        data["files"][key] = param
+    for t in _climate_learn_tokens(_climate_guess_stem_from_path(file_path or ""), sheet_name or "", extra_text):
+        cnt = data["tokens"].setdefault(t, {})
+        cnt[param] = int(cnt.get(param, 0)) + 1
+    try:
+        tmp = _climate_learn_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, _climate_learn_path())
+    except Exception:
+        pass
+
+
+def _learned_climate_param(file_path: Optional[str], text: str = "", sheet_name: Any = None,
+                           tokens_ok: bool = True) -> Optional[str]:
+    """Type learned from the user: the same file first, then words always given one type (>= 2 times)."""
+    data = _climate_learn_load()
+    files = data.get("files", {})
+    for key in (_climate_file_key(file_path, sheet_name), _climate_file_key(file_path)):
+        if key and key in files:
+            return files[key]
+    if not tokens_ok:
+        return None
+    best = None
+    for t in _climate_learn_tokens(_climate_guess_stem_from_path(file_path or ""), sheet_name or "", text):
+        cnt = data.get("tokens", {}).get(t)
+        if not isinstance(cnt, dict) or len(cnt) != 1:  # a word seen with several types tells nothing
+            continue
+        (param, n), = cnt.items()
+        if int(n) >= 2 and (best is None or int(n) > best[1]):
+            best = (param, int(n))
+    return best[0] if best else None
+
+
+def guess_climate_param_from_metadata(file_path: Optional[str], sheet_name: Any = None) -> Optional[str]:
+    """Guess the climate type of a file: learned from the user, then the file's own text and name."""
+    if not file_path or not os.path.isfile(file_path):
+        return None
+    try:
+        text = _climate_guess_text_from_file(file_path, sheet_name)
+        learned = _learned_climate_param(file_path, text, sheet_name, tokens_ok=False)
+        if learned:  # the user already set the type of this very file
+            return learned
         stem = _climate_guess_stem_from_path(file_path)
-        return _guess_climate_param_from_text(" ".join(lines), stem)
+        return (_guess_climate_param_from_text(text, sheet_name or "", stem)
+                or _learned_climate_param(file_path, text, sheet_name))
     except Exception:
         return None
 
 
 def guess_climate_param_from_name(path: str, var_name: str) -> Optional[str]:
-    """Guess climate parameter type only from file stem and variable name."""
+    """Guess climate parameter type from file stem and variable name (learned types first)."""
     stem = _climate_guess_stem_from_path(path)
-    return _guess_climate_param_from_text(stem, var_name)
+    learned = _learned_climate_param(path, var_name, tokens_ok=False)
+    if learned:
+        return learned
+    return _guess_climate_param_from_text(stem, var_name) or _learned_climate_param(path, var_name)
+
+def _dataset_source_column(ds: Any) -> Optional[str]:
+    """Value column a dataset was made from when one sheet held several parameters ('name [Tmin]')."""
+    col = getattr(ds, "source_column", None)
+    if col:
+        return str(col)
+    m = re.search(r"\[([^\[\]]+)\]\s*$", str(getattr(ds, "name", "")))
+    return m.group(1) if m else None
+
+
+def _climate_param_of_column(col: Any) -> Optional[str]:
+    """Climate type from a column name alone (built-in names, then words learned from the user)."""
+    return _guess_climate_param_from_text(str(col)) or _learned_climate_param(None, str(col))
+
+
+def _climate_param_columns(df: "pd.DataFrame", skip: Optional[set] = None) -> List[Tuple[str, Optional[str]]]:
+    """Numeric value columns of a table with their guessed climate type (date, year and month columns skipped)."""
+    out: List[Tuple[str, Optional[str]]] = []
+    if df is None or df.empty:
+        return out
+    skip = {str(x) for x in (skip or set()) if x}
+    for c in df.columns:
+        name = str(c)
+        low = name.strip().lower()
+        if name in skip or low in ("year", "yr", "month", "mon", "date", "time", "datetime", "day", "rok",
+                                   "miesiac", "miesiąc", "data", "год", "месяц", "дата") \
+                or _looks_like_year_column_name(name):
+            continue
+        vals = pd.to_numeric(df[c].head(200), errors="coerce")
+        if vals.notna().sum() < max(3, int(0.5 * min(len(df), 200))):
+            continue
+        out.append((name, _climate_param_of_column(name)))
+    return out
+
 
 def guess_time_frequency(index: pd.DatetimeIndex) -> str:
     """Guess time frequency from a DatetimeIndex (rough heuristic)."""
@@ -2113,7 +2301,14 @@ def _read_excel_robust(
     }
     if engine:
         kwargs["engine"] = engine
-    return pd.read_excel(read_path, **kwargs)
+    if sheet_name is None or (isinstance(sheet_name, str) and not sheet_name.strip()):
+        # sheet_name=None makes pandas return a dict of all sheets; use the first sheet instead
+        kwargs["sheet_name"] = 0
+    out = pd.read_excel(read_path, **kwargs)
+    if isinstance(out, dict):  # a list of sheets was requested: keep the first non-empty one
+        frames = [v for v in out.values() if v is not None and not v.empty]
+        out = frames[0] if frames else (next(iter(out.values())) if out else pd.DataFrame())
+    return out
 
 
 def _get_excel_sheet_names(path: str) -> List[str]:
@@ -2151,6 +2346,9 @@ def _normalize_path_for_windows(path: str) -> str:
 
 def _drop_empty_columns(df: "pd.DataFrame") -> "pd.DataFrame":
     """Drop columns that are completely empty (NaN or blank strings)."""
+    if isinstance(df, dict):  # all sheets of a workbook: keep the first non-empty one
+        frames = [v for v in df.values() if v is not None and not v.empty]
+        df = frames[0] if frames else pd.DataFrame()
     if df.empty:
         return df
 
@@ -4969,13 +5167,22 @@ class FileImportDialog(QDialog):
         _bm = batch_metadata_for_file(self._file_path)
         guess = (_bm or {}).get("climate_param") or None
         if not guess:
-            guess = guess_climate_param_from_metadata(self._file_path)
+            guess = guess_climate_param_from_metadata(self._file_path, self._sheet_name)
+        if not guess and self._preview_df is not None:
+            # in-memory data (Edit Selected): column headers and the file name
+            hdr = " ".join(str(c) for c in list(self._preview_df.columns)[:40])
+            guess = (_learned_climate_param(self._file_path, hdr, self._sheet_name, tokens_ok=False)
+                     or _guess_climate_param_from_text(hdr, _climate_guess_stem_from_path(self._file_path or ""))
+                     or _learned_climate_param(self._file_path, hdr, self._sheet_name))
         if not guess:
             guess = guess_climate_param_from_name(self._file_path or "", "")
         if guess:
             idx = self.combo_climate_param.findText(guess)
             if idx >= 0:
                 self.combo_climate_param.setCurrentIndex(idx)
+        # a type chosen by hand is remembered (learn_climate_param) when the dialog is accepted
+        self._climate_user_set = False
+        self.combo_climate_param.activated.connect(lambda *_a: setattr(self, "_climate_user_set", True))
 
         ctrl_layout.addWidget(self.combo_climate_param)
 
@@ -5014,6 +5221,21 @@ class FileImportDialog(QDialog):
         h_date.addWidget(QLabel("Value column:"))
         h_date.addWidget(self.combo_value_date)
         ctrl_layout.addLayout(h_date)
+
+        # several climate parameters side by side (Date/Year+Month | Tmin | Tmax | Precip ...)
+        self.chk_each_value = QCheckBox("Several parameters in columns: import every value column as its own "
+                                        "climate dataset (type from the column name)")
+        self.chk_each_value.setToolTip(
+            "For 'stacked' and 'date-based monthly' layouts. Uses the columns selected in the list "
+            "'If multiple series' below; with none selected, every numeric column except the date, year "
+            "and month columns.")
+        ctrl_layout.addWidget(self.chk_each_value)
+        try:
+            cand = _climate_param_columns(self._preview_df)
+            if len({t for _c, t in cand if t}) >= 2:  # at least two different parameters recognised
+                self.chk_each_value.setChecked(True)
+        except Exception:
+            pass
 
         # multi selection
         ctrl_layout.addWidget(QLabel("If multiple series: select value columns (Ctrl+click to multi-select):"))
@@ -5338,7 +5560,13 @@ class FileImportDialog(QDialog):
             return has_nonempty
 
         try:
-            if self._file_path is not None:
+            if (self._file_path is not None and self._orig_df is not None and not self._sheet_name
+                    and self._file_path.lower().endswith((".xls", ".xlsx", ".xlsm"))):
+                # Editing a loaded workbook dataset: show the data already read (the right sheet)
+                df0 = _drop_empty_columns(self._orig_df.copy())
+                self._preview_df = df0
+                self._has_header = True
+            elif self._file_path is not None:
                 # Special case: runoff.prn is a fixed-width file with missing months.
                 # Use read_fwf so that empty month slots become NaN columns instead of disappearing.
                 if self._file_path.lower().endswith(".prn"):
@@ -6167,6 +6395,12 @@ class FileImportDialog(QDialog):
         # climate variable type (used later for Auto aggregation)
         if hasattr(self, "combo_climate_param"):
             mappings["climate_param"] = self.combo_climate_param.currentText()
+            if getattr(self, "_climate_user_set", False):
+                try:
+                    hdr = " ".join(str(c) for c in list(self._preview_df.columns)[:40])
+                    learn_climate_param(self._file_path, mappings["climate_param"], self._sheet_name, hdr)
+                except Exception:
+                    pass
         else:
             mappings["climate_param"] = "Other"
 
@@ -6184,7 +6418,14 @@ class FileImportDialog(QDialog):
             # can use mappings.get("value_col") without changes.
             mappings["date_col"] = self.combo_date_col.currentText()
             mappings["value_col"] = self.combo_value_date.currentText()
-        else:
+        if layout in ("stacked", "date_monthly") and getattr(self, "chk_each_value", None) is not None \
+                and self.chk_each_value.isChecked():
+            picked = [item.text() for item in self.list_values_multi.selectedItems()]
+            skip = {mappings.get("year_col"), mappings.get("month_col"), mappings.get("date_col")}
+            if not picked:
+                picked = [c for c, _t in _climate_param_columns(self._preview_df, skip=skip)]
+            mappings["value_cols_each"] = [c for c in picked if c not in skip]
+        if layout not in ("wide", "stacked", "date_monthly"):
             # multi-series: Year + multiple value columns
             mappings["value_cols"] = [item.text() for item in self.list_values_multi.selectedItems()]
             mappings["use_single"] = self.chk_use_single.isChecked()
@@ -8052,6 +8293,11 @@ class MainWindow(QMainWindow):
                                 "manifest (datasets.json / summary.csv), the file header and the file name")
         btn_redetect.clicked.connect(self.redetect_climate_types)
         btn_layout.addWidget(btn_redetect)
+        btn_settype = QPushButton("Set climate type...")
+        btn_settype.setToolTip("Set the climate variable type of the selected datasets by hand. "
+                               "RingClim remembers it and detects such files by itself next time.")
+        btn_settype.clicked.connect(self.set_climate_type_selected)
+        btn_layout.addWidget(btn_settype)
         btn_spatial = QPushButton("Spatial correlation...")
         btn_spatial.setToolTip("Correlation maps of a chronology with gridded climate (like the KNMI Climate Explorer), "
                                "with a summary of the correlation results and suggested maps")
@@ -8626,6 +8872,39 @@ class MainWindow(QMainWindow):
             msg += "\n\nProblems:\n" + "\n".join(problems[:15])
         QMessageBox.information(self, "Import batch folder", msg)
 
+    def set_climate_type_selected(self) -> None:
+        """Set the climate type of the selected climate datasets and remember it (learning)."""
+        items = [it for it in self.list_datasets.selectedItems()
+                 if getattr(it.data(Qt.UserRole), "kind", "") in ("climate", "timeseries")]
+        if not items:
+            QMessageBox.information(self, "Set climate type", "Select one or more climate datasets first.")
+            return
+        types = [t for t in CLIMATE_PARAM_DEFAULT_AGG.keys()]
+        cur = getattr(items[0].data(Qt.UserRole), "climate_param", "Other")
+        if cur not in types:
+            types.append(cur)
+        new, ok = QInputDialog.getItem(self, "Set climate type",
+                                       f"Climate variable type for {len(items)} dataset(s):",
+                                       types, types.index(cur), False)
+        if not ok or not new:
+            return
+        for it in items:
+            ds = it.data(Qt.UserRole)
+            ds.climate_param = new
+            path = getattr(ds, "path", "") or ""
+            col = _dataset_source_column(ds)
+            if col:  # learn the column name only, not the whole file (other columns hold other parameters)
+                learn_climate_param(None, new, None, col)
+            else:
+                hdr = " ".join(str(c) for c in list(getattr(ds, "df", pd.DataFrame()).columns)[:40])
+                learn_climate_param(path or (ds.name + ".csv"), new, None, f"{ds.name} {hdr}")
+            try:
+                it.setText(self._format_dataset_label(ds, include_kind=True))
+            except Exception:
+                pass
+        self.refresh_analysis_lists()
+        self.statusBar().showMessage(f"Climate type '{new}' set for {len(items)} dataset(s) and remembered.", 10000)
+
     def redetect_climate_types(self) -> None:
         """Re-detect climate_param of all climate datasets (manifest, header, file name)."""
         changes = []
@@ -8633,6 +8912,13 @@ class MainWindow(QMainWindow):
             if getattr(ds, "kind", "") not in ("climate", "timeseries"):
                 continue
             path = getattr(ds, "path", "") or ""
+            col = _dataset_source_column(ds)
+            if col:  # one parameter column of a multi-parameter sheet: its own column name decides
+                guess = _climate_param_of_column(col)
+                if guess:
+                    if guess != getattr(ds, "climate_param", "Other"):
+                        changes.append((ds, getattr(ds, "climate_param", "Other"), guess))
+                    continue
             bm = batch_metadata_for_file(path) if path else None
             guess = ((bm or {}).get("climate_param") or (guess_climate_param_from_metadata(path) if path else None)
                      or guess_climate_param_from_name(path or ds.name, "")
@@ -9643,7 +9929,8 @@ class MainWindow(QMainWindow):
                 "Export results",
                 "Export climate windows...",
                 "Export merged data for selected result",
-                "Save plot PNG",
+                "Save plot (PNG / SVG / PDF)...",
+                "Export each plot separately...",
             ]
         )
         self.combo_results_export.setCurrentIndex(0)
@@ -9807,8 +10094,10 @@ class MainWindow(QMainWindow):
                 self.export_windows_csv()
             elif action == "Export merged data for selected result":
                 self.export_merged_csv()
-            elif action == "Save plot PNG":
+            elif action.startswith("Save plot"):
                 self.export_plot_png()
+            elif action.startswith("Export each plot"):
+                self.export_plots_separately()
         finally:
             self.combo_results_export.blockSignals(True)
             self.combo_results_export.setCurrentIndex(0)
@@ -10338,18 +10627,27 @@ class MainWindow(QMainWindow):
                 else:
                     chosen = list(sheet_names)
 
+                sheet_mapping: Optional[Dict[str, Any]] = None  # settings confirmed for an earlier sheet
                 for sh in chosen:
+                    reused = False
                     while True:
-                        dlg = FileImportDialog(
-                            df=None,
-                            file_path=path,
-                            sheet_name=sh,
-                            parent=self,
-                            batch_ctx=batch_ctx,
-                        )
-                        mappings = dlg.get_mappings()
+                        mappings = None
+                        if sheet_mapping is not None and not reused:
+                            # same layout as a sheet the user already confirmed: no dialog again
+                            reused = True
+                            mappings = self._reuse_sheet_mapping(path, sh, sheet_mapping)
                         if mappings is None:
-                            break
+                            dlg = FileImportDialog(
+                                df=None,
+                                file_path=path,
+                                sheet_name=sh,
+                                parent=self,
+                                batch_ctx=batch_ctx,
+                            )
+                            mappings = dlg.get_mappings()
+                            if mappings is None:
+                                break
+                            sheet_mapping = dict(mappings)
 
                         has_header = mappings.get("has_header", True)
                         skiprows = mappings.get("skiprows", 0)
@@ -10616,12 +10914,67 @@ class MainWindow(QMainWindow):
         sel = [it.text() for it in lst.selectedItems()]
         return sel, True
 
+    def _reuse_sheet_mapping(self, path: str, sheet: Any, base: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Import settings of an earlier sheet for this sheet, if it has the columns they need; else None.
+
+        The climate type is detected again for this sheet (sheet name, headers, learned types)."""
+        try:
+            hdr = _read_excel_robust(path, sheet_name=sheet, header=0 if base.get("has_header", True) else None,
+                                     skiprows=int(base.get("skiprows", 0) or 0))
+            hdr = _drop_empty_columns(hdr)
+        except Exception:
+            return None
+        if hdr is None or hdr.empty:
+            return None
+        cols = [str(c) for c in hdr.columns] if base.get("has_header", True) else \
+            [f"col_{i + 1}" for i in range(len(hdr.columns))]
+        cfg = base.get("columns_config") or {}
+        source_cols = set(cols)
+        need = set()
+        if cfg.get("keep"):
+            need |= {str(c) for c in cfg.get("keep", [])}
+        else:
+            layout = base.get("layout", "wide")
+            need.add(str(base.get("year_col", "")) if layout != "date_monthly" else "")
+            if layout == "wide":
+                need |= {str(c) for c in base.get("month_cols", [])}
+            elif layout == "stacked":
+                need |= {str(base.get("month_col", "")), str(base.get("value_col", ""))}
+            elif layout == "date_monthly":
+                need |= {str(base.get("date_col", "")), str(base.get("value_col", ""))}
+            else:
+                need |= {str(c) for c in base.get("value_cols", [])}
+            need |= {str(c) for c in base.get("value_cols_each", [])}
+        need.discard("")
+        if not need or not need.issubset(source_cols):
+            return None
+        m = dict(base)
+        guess = guess_climate_param_from_metadata(path, sheet)
+        if guess:
+            m["climate_param"] = guess
+        return m
+
     def _create_datasets_from_mapping(self, df: pd.DataFrame, name: str, path: str, mappings: Dict[str, Any]) -> bool:
         """
         Apply columns_config (filter/rename) if set, then create DataSet(s) according to mapping.
         Ensures renames are applied to df_proc so DataSet.df contains new names.
         """
         layout = mappings.get("layout", "wide")
+        each = [c for c in (mappings.get("value_cols_each") or []) if c in df.columns]
+        if layout in ("stacked", "date_monthly") and each:
+            # several parameters side by side: one climate dataset per value column
+            made = 0
+            for col in each:
+                m2 = dict(mappings)
+                m2.pop("value_cols_each", None)
+                m2["value_col"] = col
+                m2["climate_param"] = _climate_param_of_column(col) or mappings.get("climate_param", "Other")
+                n_before = len(self.datasets)
+                if self._create_datasets_from_mapping(df, f"{name} [{col}]", path, m2):
+                    for ds_new in self.datasets[n_before:]:
+                        ds_new.source_column = col
+                    made += 1
+            return made > 0
         dec = mappings.get("dec_sep", "Auto")
         df_proc = df.copy()
 
@@ -12340,12 +12693,24 @@ class MainWindow(QMainWindow):
         df_pair_visible: Optional[pd.DataFrame],
         chron_ds: "DataSet",
         clim_ds: "DataSet",
+        fig_override: Any = None,
+        mode_override: Optional[str] = None,
     ) -> None:
-        """Result plots: monthly response, window heatmap, standardised series, running r, scatter."""
+        """Result plots: monthly response, window heatmap, standardised series, running r, scatter.
+
+        fig_override / mode_override draw one plot into another figure (used by the plot export)."""
         DP = _dplots
-        fig = self.canvas.fig
+        self._last_v2_plot_args = (rec, view_text, df_pair_all, df_pair_visible, chron_ds, clim_ds)
+        fig = fig_override if fig_override is not None else self.canvas.fig
+        on_screen = fig_override is None
         fig.clf()
-        mode = self.combo_plot_mode.currentText() if hasattr(self, "combo_plot_mode") else "Overview"
+        # constrained layout keeps titles, tick labels and colour bars from overlapping at any window size
+        try:
+            fig.set_layout_engine("constrained", h_pad=0.06, w_pad=0.06, hspace=0.07, wspace=0.05)
+        except Exception:
+            pass
+        mode = mode_override or (self.combo_plot_mode.currentText() if hasattr(self, "combo_plot_mode")
+                                 else "Overview")
         window = int(self.spin_running_window.value()) if hasattr(self, "spin_running_window") else 31
         corr_method = self.combo_corr.currentText() if hasattr(self, "combo_corr") else "pearson"
         chron_col = str(rec["Chron_Column"])
@@ -12380,8 +12745,21 @@ class MainWindow(QMainWindow):
                          title=f"Strongest windows ({corr_method})")
 
         def finish(single_title: str = "") -> None:
-            fig.suptitle(pair_title, fontsize=10, y=0.995)
-            self.canvas.draw()
+            import textwrap as _tw
+            width_chars = 150 if mode != "Overview" else 170
+            fig.suptitle("\n".join(_tw.wrap(pair_title, width_chars)) or pair_title, fontsize=10)
+            if mode == "Overview":  # four panels: wrap long panel titles so they stay inside their panel
+                for ax in fig.axes:
+                    if ax.get_label() == "<colorbar>":
+                        continue
+                    t = ax.get_title()
+                    if t:
+                        lines = []
+                        for ln in t.split("\n"):
+                            lines.extend(_tw.wrap(ln, 62) or [ln])
+                        ax.set_title("\n".join(lines), fontsize=9)
+            if on_screen:
+                self.canvas.draw()
 
         # ---------- chronology vs non-monthly target (series / time series) ----------
         if getattr(clim_ds, "kind", "") != "climate":
@@ -12400,7 +12778,7 @@ class MainWindow(QMainWindow):
                 return finish()
             la, lb = f"{rec['Chronology']}::{chron_col}", f"{rec['Climate']}::{col_b}"
             if mode in ("Overview", "Monthly correlations", "Window heatmap"):
-                gs = fig.add_gridspec(2, 2, hspace=0.6, wspace=0.3, left=0.1, right=0.97, top=0.9, bottom=0.08)
+                gs = fig.add_gridspec(2, 2)
                 if has_window:
                     draw_top(fig.add_subplot(gs[0, 0]))
                 else:
@@ -12504,7 +12882,7 @@ class MainWindow(QMainWindow):
 
         def draw_heat(ax, cax=None) -> None:
             DP.window_heatmap(ax, grid, lengths, all_labels, n=n_grid, best=best_cell, marked=marked, cax=cax,
-                              title=f"Climate windows ({agg_sel}); star = selected, dots = top windows")
+                              title=f"Climate windows ({agg_sel}): star = selected, dots = top windows")
 
         def need_both(ax) -> bool:
             if both is None or len(both) < 4:
@@ -12513,7 +12891,7 @@ class MainWindow(QMainWindow):
             return True
 
         if mode == "Overview":
-            gs = fig.add_gridspec(2, 2, hspace=0.62, wspace=0.28, left=0.07, right=0.95, top=0.9, bottom=0.12)
+            gs = fig.add_gridspec(2, 2)
             draw_monthly(fig.add_subplot(gs[0, 0]))
             draw_heat(fig.add_subplot(gs[0, 1]))
             ax3 = fig.add_subplot(gs[1, 0])
@@ -13094,15 +13472,66 @@ class MainWindow(QMainWindow):
         return (start_idx, length)
     
 
+    @staticmethod
+    def _editable_text_rc() -> Dict[str, Any]:
+        """Save settings that keep text as editable text (not outlines) in SVG and PDF."""
+        return {"svg.fonttype": "none", "pdf.fonttype": 42, "ps.fonttype": 42,
+                "savefig.bbox": "tight", "savefig.pad_inches": 0.05}
+
     def export_plot_png(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Save plot PNG", "plot.png", "PNG files (*.png)")
+        """Save the plot on screen: PNG (600 dpi) or SVG / PDF with editable text."""
+        path, flt = QFileDialog.getSaveFileName(
+            self, "Save plot", "plot.png",
+            "PNG image, 600 dpi (*.png);;SVG, editable text (*.svg);;PDF, editable text (*.pdf)")
         if not path:
             return
+        if not os.path.splitext(path)[1]:
+            path += ".svg" if "SVG" in flt else (".pdf" if "PDF" in flt else ".png")
         try:
-            self.canvas.fig.savefig(path, dpi=300)
+            import matplotlib as _mpl
+            with _mpl.rc_context(self._editable_text_rc()):
+                self.canvas.fig.savefig(path, dpi=600)
             self.notify_saved("Saved", "Plot saved.", path)
         except Exception as e:
             QMessageBox.critical(self, "Save error", str(e))
+
+    def export_plots_separately(self) -> None:
+        """Every plot of the selected result as its own file: PNG 600 dpi, SVG and PDF (editable text)."""
+        args = getattr(self, "_last_v2_plot_args", None)
+        if _dplots is None or not args:
+            QMessageBox.information(self, "Export plots", "Select a result row first, so that its plots are shown.")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Folder for the plot files")
+        if not folder:
+            return
+        rec = args[0]
+        base = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{rec.get('Chronology', '')}_{rec.get('Climate', '')}_"
+                                                   f"{rec.get('Window', '')}").strip("_")[:80] or "plot"
+        sizes = {"Overview": (13, 8.5), "Window heatmap": (8, 5.5), "Top windows": (7, 8)}
+        import matplotlib as _mpl
+        from matplotlib.figure import Figure as _Figure
+        written, failed = [], []
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            for mode in PLOT_MODES:
+                fig = _Figure(figsize=sizes.get(mode, (8, 4.8)))
+                tag = mode.lower().replace(" ", "_")
+                try:
+                    self._plot_selected_result_v2(*args, fig_override=fig, mode_override=mode)
+                    with _mpl.rc_context(self._editable_text_rc()):
+                        for ext in ("png", "svg", "pdf"):
+                            out = os.path.join(folder, f"{base}__{tag}.{ext}")
+                            fig.savefig(out, dpi=600)
+                            written.append(out)
+                except Exception as exc:
+                    failed.append(f"{mode}: {exc}")
+        finally:
+            QApplication.restoreOverrideCursor()
+        msg = (f"{len(written)} file(s) written to\n{folder}\n\nPNG: 600 dpi. SVG and PDF keep the text as text, "
+               "so titles and labels can be edited in Inkscape, Illustrator, Affinity or PowerPoint.")
+        if failed:
+            msg += "\n\nNot exported:\n" + "\n".join(failed)
+        self.notify_saved("Plots exported", msg, folder)
 
     def export_report_csv(self):
         if self.report_df is None or self.report_df.empty:

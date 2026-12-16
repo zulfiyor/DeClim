@@ -7,6 +7,21 @@ Write the changes of the next version under its own heading before building a re
 - Detrend Advisor: POWT works with older dplR versions (before 1.8.0), whose powt() has no 'method' argument.
   The 'cook' method then uses the old powt(); 'universal' stops with a clear message to update dplR
   (install.packages("dplR")) instead of the R error "unused arguments (method = ..., return.power = TRUE)".
+- RingClim: Excel files no longer fail with "'dict' object has no attribute 'empty'" (Edit Selected,
+  workbooks with several sheets).
+- RingClim: climate types of Excel files are detected from sheet names, headers and title cells (the
+  workbook was read as text before, so random letters gave "Runoff"). Polish and Russian names added.
+- RingClim: the climate type is learned: a type chosen by hand in the import dialog or with the new
+  "Set climate type..." button is remembered for that file and for words that always came with that type
+  (~/.ringclim/climate_types_learned.json).
+- RingClim: result plots use a constrained layout, so titles, labels and colour bars no longer overlap.
+- RingClim: "Export each plot separately..." writes every plot of the selected result as PNG (600 dpi),
+  SVG and PDF with editable text; "Save plot" also saves SVG / PDF.
+- RingClim: a sheet with several parameters in columns (Date or Year+Month | Tmin | Tmax | Precip ...) gives
+  one climate dataset per column, each with its type from the column name ("Several parameters in columns",
+  ticked automatically when two or more parameters are recognised).
+- RingClim: a workbook with several sheets asks for the import settings once; the other sheets with the same
+  columns are imported with them, and the climate type is detected for every sheet.
 
 ## 2.1.3
 - Detrend Advisor: the markdown report has a new "Scoring rule" section with the score formula, the filter
